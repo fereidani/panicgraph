@@ -21,7 +21,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
-    Category, CategorySet, FuncId, FuncKey, Graph, Solution, run,
+    Category, CategorySet, FuncId, FuncKey, Graph, Solution, run, sinks,
     util::{Map, Set},
 };
 
@@ -153,53 +153,21 @@ impl Verdicts {
     }
 }
 
-/// Panic entry points by demangled name, most specific first.
+/// What a panic entry point could stand for, by demangled name.
 ///
 /// An entry maps to every category its symbol could stand for: the funnels
-/// serve several, and claiming the narrowest would confirm too little.
+/// serve several, and claiming the narrowest would confirm too little. The
+/// table itself is shared with the reader of LLVM IR.
 fn entry_categories(demangled: &str) -> Option<CategorySet> {
-    use Category::{
-        AllocFailure, Borrow, CapacityOverflow, DivideByZero, Explicit, Fmt,
-        Index, MisalignedRef, NullDeref, Overflow, Poison, RemainderByZero,
-        StrBoundary, UbCheck, Unwrap,
-    };
-    // Storing the categories as a slice keeps the whole table a constant
-    // rather than a set rebuilt on every lookup.
-    let table: &[(&str, &[Category])] = &[
-        ("core::panicking::panic_bounds_check", &[Index]),
-        ("core::slice::index::slice_", &[Index]),
-        ("core::str::slice_error_fail", &[StrBoundary]),
-        ("core::option::unwrap_failed", &[Unwrap, Poison, Fmt]),
-        ("core::option::expect_failed", &[Unwrap, Poison, Fmt]),
-        ("core::result::unwrap_failed", &[Unwrap, Poison, Fmt]),
-        ("core::cell::panic_already", &[Borrow]),
-        ("alloc::raw_vec::capacity_overflow", &[CapacityOverflow]),
-        (
-            "alloc::raw_vec::handle_error",
-            &[CapacityOverflow, AllocFailure],
-        ),
-        (
-            "alloc::raw_vec::handle_reserve",
-            &[CapacityOverflow, AllocFailure],
-        ),
-        ("handle_alloc_error", &[AllocFailure]),
-        ("panic_const_div_by_zero", &[DivideByZero]),
-        ("panic_const_rem_by_zero", &[RemainderByZero]),
-        ("panic_const_coroutine", &[Explicit]),
-        ("panic_const_async", &[Explicit]),
-        ("panic_const_gen_fn", &[Explicit]),
-        ("panic_const_", &[Overflow]),
-        ("panic_misaligned_pointer", &[MisalignedRef]),
-        ("panic_null_pointer", &[NullDeref]),
-        ("core::panicking::panic_nounwind", &[Explicit, UbCheck]),
-        ("resume_unwind", &[Explicit]),
-        ("len_mismatch_fail", &[Explicit]),
-        ("core::panicking::", &[Explicit]),
-    ];
-    table
-        .iter()
-        .find(|(name, _)| demangled.contains(name))
-        .map(|(_, set)| set.iter().copied().collect())
+    let sink = sinks::lookup(demangled)?;
+    let mut set: CategorySet =
+        sink.raises.iter().map(|(category, _)| *category).collect();
+    // The precondition checks of the standard library end in this call, and
+    // the symbol alone cannot tell them from an explicit abort.
+    if demangled.contains("core::panicking::panic_nounwind") {
+        set.insert(Category::UbCheck);
+    }
+    Some(set)
 }
 
 /// Sweeps the compiled libraries under an analysis build tree.

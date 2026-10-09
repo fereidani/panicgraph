@@ -2,12 +2,14 @@
 
 use std::{fmt::Write as _, process::ExitCode};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::Parser;
 use panicgraph::{
     Graph, Policy, Solution, Solver,
     args::{Args, Check, Cli, Command},
-    check, report, run,
+    check,
+    eliminated::{self, Side},
+    report, run,
     solve::Edges,
     verify::Verdicts,
 };
@@ -31,7 +33,7 @@ fn main() -> ExitCode {
 
 /// Parses arguments and runs the requested command.
 fn dispatch() -> Result<u8> {
-    let args = Cli::parse().resolve()?;
+    let args = run::settle(Cli::parse().resolve()?)?;
     let mut out = String::new();
 
     let code = match &args.command {
@@ -70,6 +72,10 @@ fn dispatch() -> Result<u8> {
             report::why(&graph, &solution, &args, function, &mut out)?;
             EXIT_CLEAN
         }
+        Command::Eliminated => {
+            compare_levels(&args, &mut out)?;
+            EXIT_CLEAN
+        }
         Command::Check(gate) => gate_check(&args, gate, &mut out)?,
         Command::Baseline { file } => {
             let (graph, solution) = solve(&args)?;
@@ -100,6 +106,38 @@ fn dispatch() -> Result<u8> {
 
     print!("{out}");
     Ok(code)
+}
+
+/// Builds the crate as written and at the level asked about, and lists the
+/// panics the second build lost.
+fn compare_levels(args: &Args, out: &mut String) -> Result<()> {
+    let (graph, solution) = solve(args)?;
+    let level = graph
+        .config()
+        .and_then(|config| config.opt_level.as_deref())
+        .unwrap_or_default();
+    if level == "0" {
+        bail!(
+            "the build is already at optimization level 0, so there is \
+             nothing to compare it with; pass `--opt-level` to name the \
+             level to look at"
+        );
+    }
+    let mut plain = args.clone();
+    plain.opt_level = Some("0".to_owned());
+    let (base_graph, base_solution) = solve(&plain)?;
+    eliminated::render(
+        Side {
+            graph: &base_graph,
+            solution: &base_solution,
+        },
+        Side {
+            graph: &graph,
+            solution: &solution,
+        },
+        args,
+        out,
+    )
 }
 
 /// Applies the gate and reports what failed.

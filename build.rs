@@ -8,6 +8,11 @@ use std::{path::Path, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Only the driver that reads MIR links the compiler, so a build without
+    // it needs nothing from the toolchain beyond an ordinary compiler.
+    if std::env::var_os("CARGO_FEATURE_MIR").is_none() {
+        return;
+    }
     match check() {
         Ok(banner) => println!("cargo:rustc-env=PANICGRAPH_RUSTC={banner}"),
         Err(problem) => {

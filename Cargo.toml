@@ -30,20 +30,33 @@ path = "src/lib.rs"
 name = "panicgraph"
 path = "src/main.rs"
 
-# The driver ships as a second binary of the same package so that a single
-# `cargo install --path .` puts both on PATH next to each other, which is
-# where the front end looks for it. A separate package would install only
-# when named explicitly.
+# The drivers ship as further binaries of the same package so that a single
+# `cargo install --path .` puts them on PATH next to the front end, which is
+# where it looks for them. A separate package would install only when named
+# explicitly.
+#
+# This one reads MIR, so it links the compiler's own libraries and builds
+# only with the `mir` feature, on the nightly it was written for.
 [[bin]]
 name = "panicgraph-driver"
 path = "src/driver/main.rs"
+required-features = ["mir"]
+
+# This one reads the LLVM IR the compiler emits. It is an ordinary program
+# that wraps the compiler, so it builds on any toolchain.
+[[bin]]
+name = "panicgraph-ir-driver"
+path = "src/ir_driver/main.rs"
 
 [features]
 # The report and the check are the whole tool for a build that only needs a
 # verdict. The interactive view and the drawing are for a person looking at
 # the result, so both can be left out, which drops the compression dependency
 # and the vendored scripts the view is built on.
-default = ["serve", "svg"]
+default = ["mir", "serve", "svg"]
+# The backend that reads MIR. It needs a nightly toolchain with `rustc-dev`,
+# so a build that only reads LLVM IR can leave it out and build anywhere.
+mir = []
 serve = ["dep:flate2"]
 svg = []
 

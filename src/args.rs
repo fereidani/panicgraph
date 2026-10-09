@@ -11,7 +11,9 @@ use clap::{Args as Group, Parser, Subcommand, ValueEnum};
 
 #[cfg(feature = "svg")]
 use crate::palette::Theme;
-use crate::{CategorySet, StdMode, parse_selector, select::Selection};
+use crate::{
+    Backend, CategorySet, Detail, StdMode, parse_selector, select::Selection,
+};
 
 /// Trailing help that explains the shared vocabulary once.
 const SELECTOR_HELP: &str = "\
@@ -126,6 +128,40 @@ pub struct Scope {
     /// `baseline`, which read the categories rather than the count.
     #[arg(long = "std", value_enum, global = true)]
     pub std_mode: Option<Std>,
+
+    /// What the analysis reads the program from.
+    ///
+    /// MIR is what the source means: every check the compiler inserts is
+    /// there, and the analysis settles what it can itself. LLVM IR is what
+    /// the build still does: the optimizer has already removed every check
+    /// it could prove cannot fail, so the answer follows `--opt-level`. IR
+    /// needs no nightly toolchain and no compiler libraries. MIR is read
+    /// unless the build left its driver out.
+    #[arg(long, value_enum, global = true)]
+    pub backend: Option<BackendArg>,
+
+    /// The optimization level the LLVM IR is built at.
+    ///
+    /// The profile's own level when omitted. Level 0 shows every check as
+    /// written; a higher level shows only those the optimizer could not
+    /// remove. Debug assertions and overflow checks stay as the profile
+    /// has them, so two levels differ in the optimizer and nothing else.
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        value_parser = ["0", "1", "2", "3", "s", "z"],
+        global = true
+    )]
+    pub opt_level: Option<String>,
+
+    /// How much debug information the LLVM IR carries.
+    ///
+    /// Line tables are what lets a panic that survived the optimizer be
+    /// traced back through the functions that were inlined around it, so a
+    /// function the optimizer dissolved into its callers keeps a verdict of
+    /// its own and a source line to point at. Defaults to `lines`.
+    #[arg(long, value_enum, value_name = "LEVEL", global = true)]
+    pub debuginfo: Option<DetailArg>,
 
     /// The compiler's MIR optimization level to build the analysis with.
     ///
@@ -252,6 +288,13 @@ pub enum Command {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
+
+    /// Show which panics the optimizer removed.
+    ///
+    /// Builds the crate twice, with no optimization and at `--opt-level`
+    /// (the profile's own level when omitted), and lists every panic the
+    /// first build has that the second does not. This reads LLVM IR.
+    Eliminated,
 
     /// List the panic categories and what they mean.
     Kinds,
@@ -386,6 +429,7 @@ impl Command {
             Self::Why { .. } => "why",
             Self::Check(_) => "check",
             Self::Baseline { .. } => "baseline",
+            Self::Eliminated => "eliminated",
             Self::Kinds => "kinds",
         }
     }
@@ -424,10 +468,64 @@ pub enum Format {
 /// and `baseline` pay it. They also have to agree with each other, since a
 /// baseline written against one library disagrees with a check run against
 /// the other about every function.
+///
+/// The same holds for LLVM IR: the shipped library has no IR to read, so the
+/// functions of its that a collection grows through are unreadable and
+/// report as `unknown` rather than as the panic they reach.
 const fn default_std(command: &Command) -> StdMode {
     match command {
         Command::Check(_) | Command::Baseline { .. } => StdMode::Full,
         _ => StdMode::Shipped,
+    }
+}
+
+/// What is read when nothing is asked for.
+///
+/// MIR is the fuller analysis, but a build without the driver that reads it
+/// has only the other backend to offer, and asking for it on every run would
+/// make the tool unusable as built.
+pub const DEFAULT_BACKEND: Backend = if cfg!(feature = "mir") {
+    Backend::Mir
+} else {
+    Backend::Llvm
+};
+
+/// What the analysis reads the program from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum BackendArg {
+    /// The compiler's MIR, before the optimizer.
+    Mir,
+    /// The LLVM IR the compiler emits, after the optimizer.
+    Llvm,
+}
+
+impl From<BackendArg> for Backend {
+    fn from(value: BackendArg) -> Self {
+        match value {
+            BackendArg::Mir => Self::Mir,
+            BackendArg::Llvm => Self::Llvm,
+        }
+    }
+}
+
+/// How much debug information the LLVM IR carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DetailArg {
+    /// None.
+    None,
+    /// Line tables and function names.
+    Lines,
+    /// Everything the compiler can describe.
+    Full,
+}
+
+impl From<DetailArg> for Detail {
+    fn from(value: DetailArg) -> Self {
+        match value {
+            DetailArg::None => Self::None,
+            DetailArg::Lines => Self::Lines,
+            DetailArg::Full => Self::Full,
+        }
     }
 }
 
@@ -466,8 +564,18 @@ pub struct Args {
     pub profile: String,
     /// How the standard library is supplied.
     pub std_mode: StdMode,
+    /// Whether the standard library was asked for by name, rather than left
+    /// to what the command reads by default.
+    pub std_requested: bool,
     /// The compiler's MIR optimization level, when one was asked for.
     pub mir_opt_level: Option<u8>,
+    /// What the analysis reads the program from.
+    pub backend: Backend,
+    /// The optimization level the LLVM IR is built at, when one was asked
+    /// for rather than left to the profile.
+    pub opt_level: Option<String>,
+    /// How much debug information the LLVM IR carries.
+    pub debuginfo: Detail,
     /// Which cargo features the crate is built with.
     pub features: Features,
     /// Build the test targets too, for the instantiations they make.
@@ -511,6 +619,73 @@ impl Args {
     }
 }
 
+impl Scope {
+    /// What the analysis reads, going by what was asked and what the
+    /// command needs.
+    fn backend(&self, command: &Command) -> Result<Backend> {
+        let asked = self.backend.map(Backend::from);
+        if matches!(command, Command::Eliminated) {
+            if asked == Some(Backend::Mir) {
+                bail!(
+                    "`eliminated` compares optimization levels, which only \
+                     LLVM IR has; it cannot read MIR"
+                );
+            }
+            return Ok(Backend::Llvm);
+        }
+        Ok(asked.unwrap_or(DEFAULT_BACKEND))
+    }
+
+    /// Refuses a setting that belongs to the other backend.
+    ///
+    /// A flag that is accepted and then ignored would answer a question
+    /// that was not asked, so each is refused by name.
+    fn check_backend(&self, backend: Backend, policy: &Policy) -> Result<()> {
+        let refuse =
+            |flag: &str, why: &str| -> Result<()> { bail!("`{flag}` {why}") };
+        match backend {
+            Backend::Mir => {
+                if self.opt_level.is_some() {
+                    refuse("--opt-level", "goes with `--backend llvm`")?;
+                }
+                if self.debuginfo.is_some() {
+                    refuse("--debuginfo", "goes with `--backend llvm`")?;
+                }
+            }
+            Backend::Llvm => {
+                if self.mir_opt_level.is_some() {
+                    refuse(
+                        "--mir-opt-level",
+                        "sets the MIR the other backend reads; the LLVM \
+                         backend is set with `--opt-level`",
+                    )?;
+                }
+                if self.with_tests {
+                    refuse(
+                        "--with-tests",
+                        "is not supported by the LLVM backend",
+                    )?;
+                }
+                if policy.verify {
+                    refuse(
+                        "--verify",
+                        "checks MIR findings against the compiled artifact; \
+                         the LLVM backend reads the optimized IR itself",
+                    )?;
+                }
+                if policy.candidates {
+                    refuse(
+                        "--candidates",
+                        "needs the types the MIR backend sees; the LLVM \
+                         backend does not resolve dynamic calls",
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Cli {
     /// Resolves the parsed command line into the settings used downstream.
     ///
@@ -547,6 +722,8 @@ impl Cli {
                 command.name()
             );
         }
+        let backend = self.scope.backend(&command)?;
+        self.scope.check_backend(backend, &self.policy)?;
         let std_mode = self
             .scope
             .std_mode
@@ -557,7 +734,11 @@ impl Cli {
             only,
             profile: self.scope.profile,
             std_mode,
+            std_requested: self.scope.std_mode.is_some(),
             mir_opt_level: self.scope.mir_opt_level,
+            backend,
+            opt_level: self.scope.opt_level,
+            debuginfo: self.scope.debuginfo.map_or(Detail::Lines, Detail::from),
             features: Features::new(
                 self.scope.features.as_deref(),
                 self.scope.all_features,

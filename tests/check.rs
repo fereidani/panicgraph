@@ -18,8 +18,11 @@ fn body(name: &str, category: Option<Category>) -> Body {
 }
 
 /// Parses a check invocation into the settings and its gate.
+///
+/// The backend is named, so that these settings mean the same in a build
+/// that left the MIR driver out and so reads LLVM IR unless told otherwise.
 fn gate(argv: &[&str]) -> (Args, Check) {
-    let mut whole = vec!["check"];
+    let mut whole = vec!["check", "--backend", "mir"];
     whole.extend_from_slice(argv);
     let settings = args::parse(whole).expect("the arguments should parse");
     let Command::Check(rules) = settings.command.clone() else {

@@ -159,6 +159,10 @@ impl Eval<'_> {
             {
                 continue;
             }
+            // A panic the function catches itself does not leave it.
+            if site.contained && site.termination == Termination::Unwind {
+                continue;
+            }
             // A panic that cannot unwind out of its function reaches callers
             // as an abort.
             if site.termination == Termination::Unwind && !site.terminates {

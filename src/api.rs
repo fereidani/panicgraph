@@ -72,6 +72,7 @@ fn sites(body: &Body) -> Vec<Value> {
                 "category": s.category.name(),
                 "termination": format!("{:?}", s.termination),
                 "terminates": s.terminates,
+                "contained": s.contained,
                 "reason": s.reason,
                 "sink": s.sink,
                 "loc": s.loc.as_ref().map(ToString::to_string),

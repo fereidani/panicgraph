@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use anyhow::Result;
 
 use crate::{
-    Body, Category, CategorySet, FuncId, Graph, Solution, Terminal,
+    Backend, Body, Category, CategorySet, FuncId, Graph, Solution, Terminal,
     args::{Args, Format},
     select::Selection,
     util::Map,
@@ -278,7 +278,7 @@ fn always(
 /// The reason and place of a panic this function raises itself.
 ///
 /// Returns nothing when the category is only reached through a call.
-fn direct_site<'a>(
+pub(crate) fn direct_site<'a>(
     graph: &'a Graph,
     solution: &Solution,
     finding: &Finding<'_>,
@@ -287,10 +287,9 @@ fn direct_site<'a>(
     for &id in &finding.ids {
         let body = graph.body(id);
         let activity = solution.activity(graph, id);
-        let hit =
-            body.sites.iter().enumerate().find(|(i, site)| {
-                site.category == category && activity.site(*i)
-            });
+        let hit = body.sites.iter().enumerate().find(|(i, site)| {
+            site.category == category && !site.contained && activity.site(*i)
+        });
         if let Some((_, site)) = hit {
             return Some((
                 site.reason.as_str(),
@@ -318,6 +317,16 @@ fn header(graph: &Graph, args: &Args, found: usize, out: &mut String) {
             writeln!(out, "    standard library   {}", config.std_mode.name());
         if let Some(level) = config.mir_opt_level {
             let _ = writeln!(out, "    mir opt level      {level}");
+        }
+        if config.backend == Backend::Llvm {
+            let _ = writeln!(out, "    backend            llvm ir");
+            if let Some(level) = &config.opt_level {
+                let _ = writeln!(out, "    optimization       level {level}");
+            }
+            if let Some(detail) = config.debuginfo {
+                let _ =
+                    writeln!(out, "    debug info         {}", detail.name());
+            }
         }
     }
     if !args.features.is_default() {

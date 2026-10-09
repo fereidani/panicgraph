@@ -506,6 +506,7 @@ impl<'tcx> Extractor<'tcx> {
             guard: Guard::default(),
             certain: false,
             terminates: false,
+            contained: false,
         };
         raw.add_site(at, site, false);
     }
@@ -536,6 +537,7 @@ impl<'tcx> Extractor<'tcx> {
             guard: Guard::default(),
             certain: false,
             terminates: false,
+            contained: false,
         };
         raw.add_site(at, site, fails);
     }

@@ -90,6 +90,7 @@ pub fn find(
         for (i, site) in body.sites.iter().enumerate() {
             if activity.site(i)
                 && site.category == category
+                && !site.contained
                 && !solution.policy().suppressed.contains(category)
             {
                 return Some(path_to(&came_from, root, id, Terminal::Site(i)));

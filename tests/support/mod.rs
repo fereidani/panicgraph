@@ -11,8 +11,8 @@ use std::{
 };
 
 use panicgraph::{
-    Artifact, Body, BuildConfig, CallSite, Category, EdgeKind, FuncKey, Graph,
-    Guard, PanicSite, StdMode, Termination, UnwindOrigin,
+    Artifact, Backend, Body, BuildConfig, CallSite, Category, EdgeKind,
+    FuncKey, Graph, Guard, PanicSite, StdMode, Termination, UnwindOrigin,
 };
 
 /// Builds a function body one piece at a time.
@@ -149,6 +149,7 @@ fn site(
         guard,
         certain: false,
         terminates: false,
+        contained: false,
     }
 }
 
@@ -183,6 +184,9 @@ pub fn artifact(bodies: Vec<Body>) -> Artifact {
             overflow_checks: false,
             std_mode: StdMode::Shipped,
             mir_opt_level: None,
+            backend: Backend::Mir,
+            opt_level: None,
+            debuginfo: None,
         },
         bodies,
     }
@@ -236,6 +240,16 @@ pub fn run_on_fixture(args: &[&str]) -> Output {
 /// A run with a new driver discards the fixture's build tree, which would
 /// break a concurrent run still compiling into it.
 pub fn run_on(dir: &Path, args: &[&str]) -> Output {
+    run_on_with(dir, args, &[])
+}
+
+/// Runs the front end on a fixture crate with extra environment, one run at
+/// a time.
+pub fn run_on_with(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+) -> Output {
     static TURN: Mutex<()> = Mutex::new(());
     // A test that panicked while holding the lock left the tree intact.
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -244,6 +258,7 @@ pub fn run_on(dir: &Path, args: &[&str]) -> Output {
         .arg("--manifest-dir")
         .arg(dir)
         .args(args)
+        .envs(envs.iter().copied())
         .output()
         .expect("the front end should run")
 }

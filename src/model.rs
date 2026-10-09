@@ -195,6 +195,13 @@ pub struct PanicSite {
     /// in a nounwind function, a cleanup block, or a `panic = "abort"` build.
     #[serde(default)]
     pub terminates: bool,
+    /// True when the function catches this panic itself, so it never leaves
+    /// by unwinding. The site still counts as a reason for the cleanup it
+    /// unwinds into, which is the handler. This is how a catch whose body
+    /// was inlined looks; a catch around a call is that call's
+    /// [`CallSite::barrier`].
+    #[serde(default)]
+    pub contained: bool,
 }
 
 /// A call from one function to another.
@@ -350,6 +357,92 @@ impl StdMode {
     }
 }
 
+/// What the analysis read the program from.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+pub enum Backend {
+    /// The compiler's MIR: what the source means, before the optimizer.
+    #[default]
+    Mir,
+    /// The LLVM IR the compiler emits: what the build still does, after the
+    /// optimizer.
+    Llvm,
+}
+
+impl Backend {
+    /// The name used on the command line and in reports.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Mir => "mir",
+            Self::Llvm => "llvm",
+        }
+    }
+}
+
+/// How much debug information the LLVM IR is built with.
+///
+/// Without any, the IR has no notion of the source: a call that was inlined
+/// is only a call in the function it landed in. With line tables, every
+/// call says which source function it was written in and which it was
+/// inlined through, which is what lets a function the optimizer dissolved
+/// into its callers still be reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Detail {
+    /// No debug information.
+    None,
+    /// Line tables and function names, without types or variables.
+    Lines,
+    /// Everything the compiler can describe.
+    Full,
+}
+
+impl Detail {
+    /// The name used on the command line and in reports.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Lines => "lines",
+            Self::Full => "full",
+        }
+    }
+
+    /// The level one of those names stands for.
+    ///
+    /// The inverse of [`Detail::name`], so that what the front end writes
+    /// is what the wrapper reads back.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::None, Self::Lines, Self::Full]
+            .into_iter()
+            .find(|level| level.name() == name)
+    }
+
+    /// The value the compiler's `-C debuginfo` flag takes for this level.
+    #[must_use]
+    pub const fn rustc_value(self) -> &'static str {
+        match self {
+            Self::None => "0",
+            Self::Lines => "line-tables-only",
+            Self::Full => "2",
+        }
+    }
+
+    /// The level a value of the compiler's `-C debuginfo` flag stands for.
+    #[must_use]
+    pub fn from_rustc(value: &str) -> Self {
+        match value {
+            "1" | "limited" | "line-tables-only" | "line-directives-only" => {
+                Self::Lines
+            }
+            "2" | "full" => Self::Full,
+            _ => Self::None,
+        }
+    }
+}
+
 /// The build configuration an analysis ran under.
 ///
 /// Reported alongside every result. Overflow checks in particular change the
@@ -370,6 +463,16 @@ pub struct BuildConfig {
     /// rather than left to the profile.
     #[serde(default)]
     pub mir_opt_level: Option<u8>,
+    /// What the program was read from.
+    #[serde(default)]
+    pub backend: Backend,
+    /// The optimization level the LLVM IR was produced at, as the compiler
+    /// spells it: `0`, `1`, `2`, `3`, `s` or `z`.
+    #[serde(default)]
+    pub opt_level: Option<String>,
+    /// How much debug information the LLVM IR carried.
+    #[serde(default)]
+    pub debuginfo: Option<Detail>,
 }
 
 /// One crate's contribution to the graph.

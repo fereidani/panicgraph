@@ -29,7 +29,7 @@ use std::{
     process::Command,
 };
 
-use panicgraph::{Artifact, BuildConfig, StdMode};
+use panicgraph::{Artifact, Backend, BuildConfig, StdMode};
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def_id::LOCAL_CRATE;
 use rustc_middle::ty::TyCtxt;
@@ -176,6 +176,9 @@ fn build_config(tcx: TyCtxt<'_>) -> BuildConfig {
             .unwrap_or(debug_assertions),
         std_mode,
         mir_opt_level: mir_opt_level(),
+        backend: Backend::Mir,
+        opt_level: None,
+        debuginfo: None,
     }
 }
 

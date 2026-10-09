@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::{Artifact, StdMode, args::Args, util::Set};
+use crate::{Artifact, Backend, StdMode, args::Args, util::Set};
 
 /// The toolchain this tool was built with.
 ///
@@ -63,8 +63,11 @@ impl Workspace {
 /// Returns an error if the driver is missing, the build fails, or an
 /// artifact cannot be read.
 pub fn collect(args: &Args) -> Result<Vec<Artifact>> {
-    let driver = driver_path()?;
-    check_toolchain()?;
+    let driver = driver_path(args.backend)?;
+    match args.backend {
+        Backend::Mir => check_toolchain()?,
+        Backend::Llvm => note_channel()?,
+    }
     // The analysis build runs in the crate's own directory, so a relative
     // path here would resolve against that rather than against where the
     // tool was started: the artifacts would be written one tree deeper than
@@ -286,10 +289,21 @@ fn build(
     if let Some(level) = args.mir_opt_level {
         cmd.env("PANICGRAPH_MIR_OPT_LEVEL", level.to_string());
     }
+    if args.backend == Backend::Llvm {
+        // A crate that was compiled incrementally may reuse code it
+        // generated before, and the IR of that code is not written again.
+        cmd.env("CARGO_INCREMENTAL", "0")
+            .env("PANICGRAPH_DEBUGINFO", args.debuginfo.name());
+        if let Some(level) = &args.opt_level {
+            cmd.env("PANICGRAPH_OPT_LEVEL", level);
+        }
+    }
     if workspace.library {
         cmd.env("PANICGRAPH_LIBRARY_WORKSPACE", "1");
     }
-    if let Some(path) = library_path()? {
+    if args.backend == Backend::Mir
+        && let Some(path) = library_path()?
+    {
         cmd.env("LD_LIBRARY_PATH", path);
     }
 
@@ -364,7 +378,7 @@ fn prepare(root: &Path, driver: &Path, args: &Args) -> Result<Layout> {
         args.profile,
         args.std_mode.name(),
         args.package.as_deref().unwrap_or("all"),
-        mir_opt_suffix(args),
+        backend_suffix(args),
         if args.with_tests { "-tests" } else { "" },
         feature_suffix(args),
     );
@@ -497,7 +511,9 @@ fn prune_stale(base: &Path, layout: &Layout) {
         if !path.is_dir()
             || path == layout.out
             || path == layout.target
-            || path.file_name().is_some_and(|name| name == "build")
+            || path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("build"))
         {
             continue;
         }
@@ -520,7 +536,7 @@ fn prune_stale(base: &Path, layout: &Layout) {
 /// describe one crate.
 fn analysis_target(root: &Path, args: &Args) -> Result<(PathBuf, bool)> {
     let base = root.join("target").join("panicgraph");
-    let local = base.join(format!("build{}", mir_opt_suffix(args)));
+    let local = base.join(format!("build{}", backend_suffix(args)));
     Ok(match args.std_mode {
         StdMode::Full => shared_build_dir(args)?
             .map_or_else(|| (local.clone(), false), |tree| (tree, true)),
@@ -544,6 +560,23 @@ fn feature_suffix(args: &Args) -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     format!("-f-{safe}")
+}
+
+/// What a build by a backend, at its chosen level, is named apart by.
+///
+/// The backend and the level change every body the analysis reads, so the
+/// results of one are never read as another's, and neither is a build tree:
+/// cargo does not rebuild because the wrapper changed, so a tree shared
+/// between them would be taken as current and the wrapper would never run.
+fn backend_suffix(args: &Args) -> String {
+    match args.backend {
+        Backend::Mir => mir_opt_suffix(args),
+        Backend::Llvm => format!(
+            "-llvm-O{}-{}",
+            args.opt_level.as_deref().unwrap_or("profile"),
+            args.debuginfo.name()
+        ),
+    }
 }
 
 /// What a build at a chosen MIR optimization level is named apart by.
@@ -595,7 +628,7 @@ fn shared_build_dir(args: &Args) -> Result<Option<PathBuf>> {
         .collect();
     Ok(Some(base.join(format!(
         "build-{fingerprint}{}",
-        mir_opt_suffix(args)
+        backend_suffix(args)
     ))))
 }
 
@@ -636,22 +669,99 @@ fn load(dir: &Path, units: &Set<Unit>) -> Result<Vec<Artifact>> {
     Ok(out)
 }
 
-/// Locates the compiler driver next to this executable.
-fn driver_path() -> Result<PathBuf> {
+/// The standard library a toolchain can be asked to read.
+///
+/// Rebuilding it from source passes cargo a flag that only a nightly
+/// accepts. A command that reads the whole library by default does without
+/// on any other toolchain, and says so; one that was asked to read it by
+/// name is refused, since the answer would be to a different question.
+///
+/// # Errors
+///
+/// Returns an error when the whole library was asked for by name and the
+/// toolchain cannot build it.
+pub fn settle_std(args: &Args, nightly: bool) -> Result<StdMode> {
+    if args.std_mode != StdMode::Full || nightly {
+        return Ok(args.std_mode);
+    }
+    ensure!(
+        !args.std_requested,
+        "`--std full` rebuilds the standard library, which cargo only allows \
+         on a nightly toolchain"
+    );
+    eprintln!(
+        "note: a toolchain that is not a nightly cannot rebuild the standard \
+         library, so it is read as shipped and what is inside it is \
+         reported as `unknown`"
+    );
+    Ok(StdMode::Shipped)
+}
+
+/// Adjusts the settings to what the toolchain can do.
+///
+/// # Errors
+///
+/// Returns an error when the compiler cannot be asked for its version, or a
+/// setting it cannot honour was asked for by name.
+pub fn settle(mut args: Args) -> Result<Args> {
+    // Reading nothing needs no compiler, and asking for it would make
+    // listing the categories depend on one.
+    if args.std_mode == StdMode::Full {
+        let nightly = rustc_version()?
+            .is_some_and(|v| v.contains("nightly") || v.contains("-dev"));
+        args.std_mode = settle_std(&args, nightly)?;
+    }
+    Ok(args)
+}
+
+/// Locates the compiler driver for a backend next to this executable.
+fn driver_path(backend: Backend) -> Result<PathBuf> {
     let exe = env::current_exe().context("could not locate this program")?;
     let dir = exe
         .parent()
         .context("this program has no containing directory")?;
-    let driver = dir.join("panicgraph-driver");
+    let name = match backend {
+        Backend::Mir => "panicgraph-driver",
+        Backend::Llvm => "panicgraph-ir-driver",
+    };
+    let driver = dir.join(name);
     if !driver.exists() {
+        let hint = match backend {
+            Backend::Mir => {
+                "it is built with the `mir` feature, on a nightly toolchain \
+                 with `rustc-dev`; use `--backend llvm` to read LLVM IR \
+                 instead, or reinstall with `cargo install --path .`"
+            }
+            Backend::Llvm => {
+                "it is installed alongside this program, so reinstall with \
+                 `cargo install --path .`"
+            }
+        };
         bail!(
-            "the analysis driver is missing from {}; it is installed \
-             alongside this program, so reinstall with `cargo install \
-             --path .`",
+            "the analysis driver `{name}` is missing from {}; {hint}",
             dir.display()
         );
     }
     Ok(driver)
+}
+
+/// Says what a compiler that is not a nightly cannot do.
+///
+/// Reading IR needs no nightly, but a compiler that is not one cannot be
+/// asked to keep the small functions it would otherwise copy into each
+/// caller, so a function nothing in the crate calls may have no IR at all.
+fn note_channel() -> Result<()> {
+    if let Some(version) = rustc_version()?
+        && !version.contains("nightly")
+        && !version.contains("-dev")
+    {
+        eprintln!(
+            "note: {version} is not a nightly compiler, so a small function \
+             that nothing in the crate calls may have no IR to read and is \
+             then not reported"
+        );
+    }
+    Ok(())
 }
 
 /// The directory holding the compiler's shared libraries.

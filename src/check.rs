@@ -11,7 +11,7 @@ use regex::RegexSet;
 use serde_json::{Value, json};
 
 use crate::{
-    Category, CategorySet, Graph, Solution,
+    Backend, Category, CategorySet, Graph, Solution,
     args::{Args, Check, Format},
     report::{self, workflow_location},
     util::{Map, Set},
@@ -262,6 +262,9 @@ pub fn write_baseline(
         "profile": args.profile,
         "std_mode": args.std_mode.name(),
         "mir_opt_level": args.mir_opt_level,
+        "backend": args.backend.name(),
+        "opt_level": args.opt_level,
+        "debuginfo": args.debuginfo.name(),
         "features": args.features.describe(),
         "suppressed": args.suppress.names(),
         "closures": args.closures.name(),
@@ -377,6 +380,37 @@ fn describe_level(level: Option<u8>) -> String {
     )
 }
 
+/// Checks that a baseline was written by the backend now in use.
+///
+/// The two backends read different things, so a function that one reports
+/// the other may not, and a record written by one says nothing about what
+/// the other should find. A baseline from before there were two names none,
+/// and was written by the MIR backend.
+fn backend_agrees(doc: &Value, args: &Args) -> Result<()> {
+    let text = |name: &str| doc.get(name).and_then(Value::as_str);
+    let backend = text("backend").unwrap_or("mir");
+    ensure!(
+        backend == args.backend.name(),
+        "it was written by the {backend} backend, not {}",
+        args.backend.name()
+    );
+    if args.backend == Backend::Llvm {
+        ensure!(
+            text("opt_level") == args.opt_level.as_deref(),
+            "it was written at optimization level {}, not {}",
+            text("opt_level").unwrap_or("the profile's"),
+            args.opt_level.as_deref().unwrap_or("the profile's")
+        );
+        ensure!(
+            text("debuginfo") == Some(args.debuginfo.name()),
+            "it was written with {} debug info, not {}",
+            text("debuginfo").unwrap_or("unrecorded"),
+            args.debuginfo.name()
+        );
+    }
+    Ok(())
+}
+
 fn settings_agree(doc: &Value, args: &Args) -> Result<()> {
     let field = |name: &str| {
         doc.get(name)
@@ -396,6 +430,7 @@ fn settings_agree(doc: &Value, args: &Args) -> Result<()> {
         "it was written against the {std_mode} standard library, not {}",
         args.std_mode.name()
     );
+    backend_agrees(doc, args)?;
     let level = doc
         .get("mir_opt_level")
         .and_then(Value::as_u64)

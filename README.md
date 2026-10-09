@@ -32,8 +32,8 @@ finished report.
 
 ## Requirements
 
-The analysis is a compiler driver, so it needs a nightly toolchain and the
-compiler's own libraries:
+The default analysis is a compiler driver, so it needs a nightly toolchain
+and the compiler's own libraries:
 
 ```
 rustup toolchain install nightly
@@ -45,14 +45,27 @@ The `+nightly` in the install line below selects that toolchain, and a
 build stops with an explanation rather than a linker error when either piece
 is missing.
 
+Reading LLVM IR instead (`--backend llvm`, described below) needs none of
+that. It is an ordinary program that wraps the compiler, so it builds and runs
+on any toolchain, and a build without the `mir` feature leaves the compiler
+driver out altogether.
+
 ## Install
 
 ```
 cargo +nightly install panicgraph
 ```
 
-That installs two binaries, `panicgraph` and `panicgraph-driver`. They live
-next to each other and both are needed.
+That installs three binaries, `panicgraph`, `panicgraph-driver` for MIR and
+`panicgraph-ir-driver` for LLVM IR. They live next to each other and the front
+end needs the one for the backend it is asked to use.
+
+Without a nightly toolchain, leave the MIR backend out. This builds on stable
+and gives the whole tool except `--backend mir`:
+
+```
+cargo install panicgraph --no-default-features -F serve,svg
+```
 
 To work on panicgraph itself, build from a checkout instead, where
 `rust-toolchain.toml` selects the toolchain for you:
@@ -389,6 +402,129 @@ optimizer could not settle is kept whether or not it can fail. A function
 reported with a category that names unread code is left out, since that
 admits anything already.
 
+## Reading LLVM IR instead
+
+The default backend reads MIR, which is what the source means. It settles
+what it can with its own folding, and it reports a check it could not settle
+even when the optimizer would have removed it. The other backend reads the
+LLVM IR the compiler emits, after the optimizer has run:
+
+```
+panicgraph --backend llvm --opt-level 3
+```
+
+A check LLVM proved cannot fail is not in the IR, so it is not reported. The
+same crate read at level 0 shows every check as written. Nothing else changes:
+`why`, `check`, `baseline`, `--json`, `--svg`, `-l` and the policy flags work
+on either backend, and the header says which one produced the report, at what
+optimization level, and with what debug information:
+
+```
+Analysis
+    rustc              1.101.0-nightly (0abfedbc7 2026-10-02)
+    profile            release (debug assertions off, overflow checks off)
+    standard library   shipped
+    backend            llvm ir
+    optimization       level 3
+    debug info         lines
+```
+
+`--opt-level` takes `0`, `1`, `2`, `3`, `s` or `z`, and is the profile's own
+level when left out. Debug assertions and overflow checks stay as the profile
+has them whatever the level, so two levels differ in the optimizer and in
+nothing else. `--debuginfo` takes `none`, `lines`, which is the default, or
+`full`.
+
+This backend is a wrapper around the compiler, not a plugin in it. It asks
+the compiler for the IR of every crate in the build, reads it as soon as the
+crate is compiled, and deletes it, so it needs no nightly toolchain, no
+compiler libraries and no disk for the IR of a large build. The IR is read as
+text. Each call to a panic entry point is recognised by the path its symbol
+demangles to, the place it reports is read back out of the constant it is
+handed, and a cleanup block is tied to the calls that unwind into it from the
+landing pads and the edges between blocks.
+
+### Which panics the optimizer removed
+
+```
+$ panicgraph eliminated --opt-level 3
+Eliminated by the optimizer
+    as written          optimization level 0, debug info lines
+    optimized           optimization level 3, debug info lines
+    functions           8 can panic as written, 2 lost panics
+
+inline::clean_checked_divide
+    defined at src/lib.rs:38:1
+    divide-by-zero removed (attempt to divide by zero at src/lib.rs:39:28)
+
+inline::clean_guarded_caller
+    defined at src/lib.rs:28:1
+    index removed (reached through a call)
+```
+
+The crate is built twice, with no optimization and at the level asked about,
+and the panics of the two builds are solved under the same policy. A panic
+the first has and the second lacks is one the optimizer proved could not
+happen, or removed along with the code around it. The levels do not change
+the names of functions, so a function is the same function in both builds.
+Only panics are compared. A function that stops reaching `unknown` because
+its body became readable has not lost a panic, and is counted apart.
+`--json` writes the same comparison as data, and the exit code is `0`.
+
+A function with no code left in the optimized build says why it may be gone.
+With debug information, nothing of it survived. Without, it may have been
+inlined into its callers and live on there, and the report says so rather
+than claiming a removal.
+
+### Debug information
+
+Inlining dissolves functions into their callers, and a function that no
+longer exists cannot be reported. Line tables record, for every instruction
+that is left, the function it was written in and the chain of calls it was
+inlined through, so the functions that were dissolved are rebuilt from them:
+`why` still walks from a function to the check that remains in a helper
+inlined into it, and a helper's verdict is the union of what its copies kept.
+
+Each copy belongs to the function it was inlined into. The optimizer folds a
+copy against what that caller passes, so a check can survive in one copy of a
+helper and be gone from another, and a caller is never charged with the
+panics another caller kept. A catch whose body was inlined contains exactly
+the panics raised inside it. Without debug information the reader falls back
+to what the IR says on its own: a function is the physical function it was
+compiled into, and a panic is where the inlining left it.
+
+### What reading IR cannot see
+
+- **Only what the build instantiated exists.** A generic function nothing
+  instantiates has no IR, so it is not reported, and `generic-bound` never
+  occurs. A function that a stable compiler leaves out of the crate that
+  defines it, because it is small and the crate calls nothing like it, has
+  none either. A nightly compiler can be asked to keep it, and the wrapper
+  does; on any other the tool says so.
+- **Stable compilers share generics at low levels.** At levels `0`, `1`, `s`
+  and `z` a compiler that cannot be told otherwise calls the standard
+  library's own copy of an instantiation instead of making one, which leaves
+  no body to read, so more of the standard library reads as `unknown` at
+  those levels than at `2` or `3`. A nightly is asked not to share, and
+  does not.
+- **Dynamic calls are named, not resolved.** A call through a vtable
+  reports `dyn-call` and one through a pointer `fn-pointer`. There are no
+  candidates to expand, so `--candidates` is refused.
+- **The IR is per crate and ends before the link.** A profile with `lto`
+  removes more at link time than the report shows. A crate compiled to several
+  modules is read after the compiler's own cross-module inlining.
+- **The standard library is as opaque as in MIR.** The shipped one has no
+  IR, so a function that grows a collection reads as `unknown`, and
+  `--std full` builds it from source through the wrapper, as for MIR.
+  `check` and `baseline` do that by default.
+- **Windows MSVC unwinding is read loosely.** A cleanup is recognised by the
+  edges that enter it, but the funclet form that target uses for a catch is
+  not, so a panic that is caught there is still reported.
+- **Not supported:** `--with-tests`, `--verify` and `--mir-opt-level`, which
+  describe the MIR backend. An allocation the optimizer removes takes its
+  allocation failure with it, which is correct for the build and not for
+  the source.
+
 ## The standard library itself
 
 The library sources ship with the toolchain, as the `rust-src` component
@@ -431,6 +567,10 @@ function per array size or integer type with a macro, where a single check
 counts once there and many times among the findings.
 
 ## How it works
+
+This describes the MIR backend. The LLVM backend is described above, and
+leaves the folding below to the optimizer. Both write the same record of each
+crate, so everything from the call graph on is shared.
 
 The analysis runs as a compiler driver invoked through `RUSTC_WRAPPER`, over
 monomorphized MIR. Panic reasons come from the compiler's own `Assert`
@@ -591,10 +731,11 @@ Read these before trusting a clean result.
   it. A function that panics for some input is reported whatever its
   callers do, which is the honest answer for the function and the reason a
   caller that rules the input out is cleared separately.
-- **The toolchain is pinned.** The driver links against compiler internals,
-  which have no stable interface, so it is built for one nightly at a time.
-  Updating the toolchain means reinstalling; the tool says so rather than
-  leaving the loader to report a missing library.
+- **The toolchain is pinned.** The MIR driver links against compiler
+  internals, which have no stable interface, so it is built for one nightly
+  at a time. Updating the toolchain means reinstalling; the tool says so
+  rather than leaving the loader to report a missing library. The LLVM
+  backend has no such pin.
 
 ## License
 

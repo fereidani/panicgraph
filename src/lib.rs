@@ -9,8 +9,11 @@
 //! rendering can be exercised directly by tests.
 
 pub mod category;
+pub mod eliminated;
 pub mod graph;
+pub mod ir;
 pub mod model;
+pub mod sinks;
 pub mod solve;
 pub mod util;
 pub mod verify;
@@ -37,8 +40,9 @@ pub use crate::{
     category::{Category, CategorySet, Termination, parse_selector},
     graph::{FuncId, Graph},
     model::{
-        Artifact, Body, BuildConfig, CallSite, EdgeKind, FuncKey, Guard, Loc,
-        OPEN_PREFIX, PanicSite, Reified, StdMode, UnwindOrigin,
+        Artifact, Backend, Body, BuildConfig, CallSite, Detail, EdgeKind,
+        FuncKey, Guard, Loc, OPEN_PREFIX, PanicSite, Reified, StdMode,
+        UnwindOrigin,
     },
     solve::{Policy, Solution, Solver},
     witness::{Terminal, Witness},
