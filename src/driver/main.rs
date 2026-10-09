@@ -267,7 +267,7 @@ fn main() -> std::process::ExitCode {
     }
 
     let code = rustc_driver::catch_with_exit_code(|| {
-        rustc_driver::run_compiler(&args, &mut PanicGraph);
+        rustc_driver::compiler_entrypoint(&args, &mut PanicGraph);
     });
     if let Some(path) = &probe {
         // The file was only ever the probe's input, so it is not needed

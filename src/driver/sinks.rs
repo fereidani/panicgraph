@@ -95,6 +95,9 @@ const EXACT: &[(Sink, &[(&str, &str)])] = &[
             ("core", "slice::index::slice_start_index_len_fail"),
             ("core", "slice::index::slice_end_index_len_fail"),
             ("core", "slice::index::slice_index_order_fail"),
+            // The report a failed range check ends in, where a recent
+            // library keeps the choice of message behind one function.
+            ("core", "slice::index::report"),
         ],
     ),
     (

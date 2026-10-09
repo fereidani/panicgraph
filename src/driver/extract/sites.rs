@@ -367,7 +367,12 @@ impl<'tcx> Extractor<'tcx> {
             return false;
         }
         let path = SinkTable::def_path(self.tcx, did);
-        path.starts_with("rc::") || path.starts_with("sync::")
+        // The modules have been split and renamed between releases, so a
+        // path is taken for the counting code by where it begins: Rc and
+        // Arc live under `rcs` in a recent library.
+        ["rc::", "rcs::", "sync::"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
     }
 }
 

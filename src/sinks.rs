@@ -70,6 +70,10 @@ const TABLE: &[(&str, Sink)] = &[
     ),
     ("core::slice::index::slice_", one(&[(Index, Unwind)], None)),
     (
+        "core::slice::index::RangeError",
+        one(&[(Index, Unwind)], None),
+    ),
+    (
         "core::str::slice_error_fail",
         one(&[(StrBoundary, Unwind)], None),
     ),
