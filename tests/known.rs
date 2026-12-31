@@ -458,12 +458,11 @@ fn a_panic_every_call_reaches_is_reported_as_always() {
             .iter()
             .find(|f| f["function"] == name)
             .and_then(|f| f["always"].as_array())
-            .map(|list| {
+            .map_or_else(Vec::new, |list| {
                 list.iter()
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default()
     };
     assert_eq!(
         always_of("must_always_stub"),
@@ -546,8 +545,7 @@ fn closures_fold_into_their_parent_on_request() {
     let folded = reported
         .iter()
         .find(|(f, _)| f == "must_not_catch_explicit")
-        .map(|(_, c)| c.clone())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |(_, c)| c.clone());
     assert!(
         folded.iter().any(|c| c == "explicit"),
         "the compact view attributes a closure's panics to the function it \

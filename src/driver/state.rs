@@ -165,7 +165,7 @@ impl<'tcx> Work<'tcx> {
     }
 
     /// Whether every block has been visited with its settled state.
-    pub fn is_drained(&self) -> bool {
+    pub const fn is_drained(&self) -> bool {
         self.queue.is_empty()
     }
 

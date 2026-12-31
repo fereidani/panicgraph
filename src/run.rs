@@ -606,8 +606,7 @@ fn backend_suffix(args: &Args) -> String {
 /// a run that asks for nothing lands where it always did.
 fn mir_opt_suffix(args: &Args) -> String {
     args.mir_opt_level
-        .map(|level| format!("-mir{level}"))
-        .unwrap_or_default()
+        .map_or_else(String::new, |level| format!("-mir{level}"))
 }
 
 /// The shared tree a rebuilt standard library is compiled into.

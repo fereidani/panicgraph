@@ -90,7 +90,7 @@ const WIDTH: f64 = 1200.0;
 /// so the first and the last stand off the edge of the window.
 const PAD: f64 = 10.0;
 /// Width the frames span, which is the picture less the space at its sides.
-const SPAN: f64 = WIDTH - 2.0 * PAD;
+const SPAN: f64 = WIDTH - PAD - PAD;
 /// Rough width of one character at the label size, for fitting text.
 const CHAR: f64 = 7.2;
 /// Narrowest frame that can carry a label.
@@ -271,7 +271,7 @@ fn layout(rows: &[FlameRow], palette: &Palette) -> Vec<Frame> {
     let mut value = vec![0usize; rows.len()];
     let mut share = vec![[0usize; Family::ALL.len()]; rows.len()];
     for id in order.iter().rev() {
-        let kids = children.get(id).map(Vec::as_slice).unwrap_or_default();
+        let kids = children.get(id).map_or(&[][..], Vec::as_slice);
         if kids.is_empty() {
             // A leaf is a panic and counts for its category's family. One
             // without a category is a call with nothing under it, which

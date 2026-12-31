@@ -4,7 +4,7 @@
 use panicgraph::{Category, EdgeKind, FuncKey, Guard, PanicSite, Termination};
 use rustc_middle::{
     mir::{self, AssertKind, interpret},
-    ty::{self, Instance, TypeVisitableExt},
+    ty::{self, GenericArg, Instance, TypeVisitableExt},
 };
 use rustc_span::Spanned;
 
@@ -281,7 +281,7 @@ impl<'tcx> Extractor<'tcx> {
         // in its final form; running it through the enclosing frame again
         // would instantiate a type that belongs to whichever caller the
         // chain started from, whose parameters this frame does not have.
-        let Some(ty) = callee.args.first().and_then(|arg| arg.as_type()) else {
+        let Some(ty) = callee.args.first().and_then(GenericArg::as_type) else {
             self.unresolved(raw, at, "<validity of an unknown type>".into());
             return;
         };

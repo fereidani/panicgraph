@@ -8,8 +8,7 @@ fn categories_of(name: &str) -> Vec<String> {
     support::findings(&support::analyse_json(&dir, "release", &[]))
         .into_iter()
         .find(|(function, _)| function == name)
-        .map(|(_, categories)| categories)
-        .unwrap_or_default()
+        .map_or_else(Vec::new, |(_, categories)| categories)
 }
 
 #[test]

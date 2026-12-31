@@ -217,14 +217,14 @@ pub fn findings(report: &serde_json::Value) -> Vec<(String, Vec<String>)> {
         .iter()
         .map(|finding| {
             let name = finding["function"].as_str().unwrap_or_default();
-            let categories = finding["categories"]
-                .as_array()
-                .map(|list| {
+            let categories = finding["categories"].as_array().map_or_else(
+                Vec::new,
+                |list| {
                     list.iter()
                         .filter_map(|c| c.as_str().map(str::to_owned))
                         .collect()
-                })
-                .unwrap_or_default();
+                },
+            );
             (name.to_owned(), categories)
         })
         .collect()
