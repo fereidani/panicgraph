@@ -11,10 +11,7 @@ use rustc_abi::FieldIdx;
 use rustc_index::IndexSlice;
 use rustc_middle::{
     mir::{self, BinOp},
-    ty::{
-        self, Instance, Ty, TyCtxt, TypeVisitableExt, TypingEnv,
-        consts::ConstExt,
-    },
+    ty::{self, Instance, Ty, TyCtxt, TypeVisitableExt, TypingEnv},
 };
 use rustc_span::DUMMY_SP;
 
@@ -112,7 +109,7 @@ impl<'tcx> Folder<'_, 'tcx> {
     ) -> Fact<'tcx> {
         match kind {
             mir::AggregateKind::Adt(did, variant, args, ..) => Fact {
-                tag: self.tag_of(*did, args, *variant),
+                tag: self.tag_of(*did, *args, *variant),
                 ..Fact::default()
             },
             // A fat pointer is built from a thin one and what it points at,
@@ -253,9 +250,9 @@ impl<'tcx> Folder<'_, 'tcx> {
         operand: &mir::Operand<'tcx>,
     ) -> Option<u64> {
         let source = self.ty_of(operand)?;
-        let pointee = match source.kind() {
-            ty::Ref(_, inner, _) | ty::RawPtr(inner, _) => *inner,
-            _ => return None,
+        let (ty::Ref(_, pointee, _) | ty::RawPtr(pointee, _)) = source.kind()
+        else {
+            return None;
         };
         let ty::Array(_, count) = pointee.kind() else {
             return None;
@@ -478,7 +475,7 @@ impl<'tcx> Folder<'_, 'tcx> {
             ty::Str => true,
             ty::Slice(element) => self
                 .tcx
-                .layout_of(self.env.as_query_input(*element))
+                .layout_of(self.env.as_query_input(element))
                 .is_ok_and(|layout| layout.size.bytes() > 0),
             _ => false,
         }
@@ -621,7 +618,7 @@ impl<'tcx> Folder<'_, 'tcx> {
     pub fn tag_of(
         &self,
         did: rustc_span::def_id::DefId,
-        args: ty::GenericArgsRef<'tcx>,
+        args: ty::GenericArgs<'tcx>,
         variant: rustc_abi::VariantIdx,
     ) -> Option<u128> {
         let ty = self.monomorphize(Ty::new_adt(
@@ -665,9 +662,9 @@ impl<'tcx> Folder<'_, 'tcx> {
     ) -> Option<Value<'tcx>> {
         let local = self.root_slot(state, operand)?;
         let ty = self.ty_of(operand)?;
-        let pointee = match ty.kind() {
-            ty::Ref(_, inner, _) | ty::RawPtr(inner, _) => *inner,
-            _ => return None,
+        let (ty::Ref(_, pointee, _) | ty::RawPtr(pointee, _)) = ty.kind()
+        else {
+            return None;
         };
         if !matches!(pointee.kind(), ty::Slice(_) | ty::Str) {
             return None;

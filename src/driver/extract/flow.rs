@@ -16,9 +16,8 @@ pub(super) fn resuming(mir: &mir::Body<'_>) -> Vec<bool> {
     let mut out = vec![false; mir.basic_blocks.len()];
     let mut stack: Vec<BasicBlock> = Vec::new();
     for (bb, data) in mir.basic_blocks.iter_enumerated() {
-        let resumes = data.terminator.as_ref().is_some_and(|term| {
-            matches!(term.kind, TerminatorKind::UnwindResume)
-        });
+        let resumes =
+            matches!(data.terminator.kind, TerminatorKind::UnwindResume);
         if resumes && let Some(slot) = out.get_mut(bb.as_usize()) {
             *slot = true;
             stack.push(bb);
@@ -96,13 +95,13 @@ pub(super) fn unavoidable(
     let edges: usize = mir
         .basic_blocks
         .iter()
-        .map(|data| data.terminator().successors().count())
+        .map(|data| data.terminator.successors().count())
         .sum();
     for _ in 0..edges.saturating_add(blocks).saturating_add(1) {
         let Some(&(bb, next)) = stack.last() else {
             return true;
         };
-        let term = mir.basic_blocks[bb].terminator();
+        let term = &mir.basic_blocks[bb].terminator;
         if matches!(
             term.kind,
             TerminatorKind::Return

@@ -403,9 +403,7 @@ impl<'a, 'tcx> Folder<'a, 'tcx> {
             );
         }
         mark(&mut reach.live, bb, true);
-        let Some(term) = &block.terminator else {
-            return;
-        };
+        let term = &block.terminator;
         let at = mir::Location {
             block: bb,
             statement_index: block.statements.len(),
@@ -498,7 +496,10 @@ impl<'a, 'tcx> Folder<'a, 'tcx> {
                     self.sweep_aliased(state);
                 }
             }
-            mir::StatementKind::FakeRead(..)
+            // The inliner asks for storage for the result of a call it takes
+            // in. A local that already has some keeps the value it holds.
+            mir::StatementKind::StorageAlloc(..)
+            | mir::StatementKind::FakeRead(..)
             | mir::StatementKind::PlaceMention(..)
             | mir::StatementKind::AscribeUserType(..)
             | mir::StatementKind::Coverage(..)
@@ -657,7 +658,7 @@ impl<'a, 'tcx> Folder<'a, 'tcx> {
         cache: &mut Cache<'tcx>,
     ) {
         match kind {
-            TerminatorKind::Goto { target } => work.merge(*target, state),
+            TerminatorKind::Goto { target, .. } => work.merge(*target, state),
             TerminatorKind::SwitchInt { discr, targets } => {
                 self.branched(bb, discr, targets, &state, work);
             }

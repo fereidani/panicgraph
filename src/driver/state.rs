@@ -425,7 +425,8 @@ pub fn writes(stmt: &mir::Statement<'_>, local: mir::Local) -> bool {
         }
         mir::StatementKind::StorageLive(other)
         | mir::StatementKind::StorageDead(other) => *other == local,
-        mir::StatementKind::FakeRead(..)
+        mir::StatementKind::StorageAlloc(..)
+        | mir::StatementKind::FakeRead(..)
         | mir::StatementKind::PlaceMention(..)
         | mir::StatementKind::AscribeUserType(..)
         | mir::StatementKind::Coverage(..)

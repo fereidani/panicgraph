@@ -244,7 +244,7 @@ impl<'tcx> Extractor<'tcx> {
             ) => self.fn_constant(cx, konst),
             (ty::adjustment::PointerCoercion::ClosureFnPointer(_), _) => self
                 .normalize(cx, operand.ty(&mir.local_decls, self.tcx))
-                .and_then(|closure| match *closure.kind() {
+                .and_then(|closure| match closure.kind() {
                     ty::Closure(did, args) => Some(Instance::resolve_closure(
                         self.tcx,
                         did,
@@ -294,7 +294,7 @@ fn names_object(ty: ty::Ty<'_>) -> bool {
 /// once more where it is pinned.
 fn pointee_of(ty: ty::Ty<'_>) -> Option<ty::Ty<'_>> {
     match ty.kind() {
-        ty::Ref(_, inner, _) | ty::RawPtr(inner, _) => Some(*inner),
+        ty::Ref(_, inner, _) | ty::RawPtr(inner, _) => Some(inner),
         ty::Adt(def, _) if def.is_box() => Some(ty.expect_boxed_ty()),
         ty::Adt(_, args) => {
             let inner = args.types().next()?;

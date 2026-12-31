@@ -11,6 +11,7 @@ use rustc_middle::{
     middle::codegen_fn_attrs::CodegenFnAttrFlags,
     ty::{self, TyCtxt},
 };
+use rustc_span::Symbol;
 
 /// A panic entry point and what reaching it raises.
 ///
@@ -176,6 +177,9 @@ const FUNNELS: &[(&str, Sink)] = &[
     ("precondition_check", abort(Category::UbCheck)),
 ];
 
+/// The names the intrinsic that aborts has been declared under.
+const ABORTS: &[&str] = &["abort", "abort_immediate"];
+
 /// The crates the standard library is built from.
 const LIBRARY: &[&str] = &["core", "alloc", "std"];
 
@@ -214,6 +218,11 @@ impl SinkTable {
     /// table the extraction builds.
     pub fn is_sink(tcx: TyCtxt<'_>, did: DefId) -> bool {
         Self::classify(tcx, did).is_some()
+    }
+
+    /// Whether an intrinsic of this name is the one that aborts.
+    pub fn is_abort(name: Symbol) -> bool {
+        ABORTS.contains(&name.as_str())
     }
 
     /// Works out whether a function raises a panic, and of what kind.
@@ -269,6 +278,10 @@ impl SinkTable {
     /// panicking, so the signature alone settles it. The rule is confined to
     /// those two crates because `std` also owns `exit` and `abort`, which
     /// diverge without raising anything.
+    ///
+    /// An intrinsic is left out. It has no body because the compiler supplies
+    /// the operation, not because the library hides one, and the one that
+    /// aborts is a panic only where the reference counting code calls it.
     fn opaque_divergence(
         tcx: TyCtxt<'_>,
         did: DefId,
@@ -280,7 +293,7 @@ impl SinkTable {
         if !matches!(tcx.def_kind(did), DefKind::Fn | DefKind::AssocFn) {
             return None;
         }
-        if tcx.is_mir_available(did) {
+        if tcx.is_mir_available(did) || tcx.intrinsic(did).is_some() {
             return None;
         }
         if !tcx

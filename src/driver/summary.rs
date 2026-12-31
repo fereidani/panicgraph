@@ -218,7 +218,7 @@ impl<'tcx> Folder<'_, 'tcx> {
         args: &[Spanned<mir::Operand<'tcx>>],
         destination: mir::Place<'tcx>,
     ) -> Option<Fact<'tcx>> {
-        let ty::FnDef(did, _) = *func.kind() else {
+        let ty::FnDef(did, _) = func.kind() else {
             return None;
         };
         if self.tcx.crate_name(did.krate).as_str() != "core" {
@@ -381,7 +381,7 @@ impl<'tcx> Folder<'_, 'tcx> {
         if self.depth >= DEPTH || self.budget == 0 {
             return None;
         }
-        let ty::FnDef(did, generics) = *func.kind() else {
+        let ty::FnDef(did, generics) = func.kind() else {
             return None;
         };
         // A signature with a lifetime still bound names no one target.
@@ -415,10 +415,7 @@ impl<'tcx> Folder<'_, 'tcx> {
             if !reach.is_live(bb) {
                 continue;
             }
-            let Some(term) = &data.terminator else {
-                return false;
-            };
-            let silent = match &term.kind {
+            let silent = match &data.terminator.kind {
                 TerminatorKind::Assert { .. } => reach.is_settled(bb),
                 // A call the walk read for these arguments and found
                 // unable to raise leaves this body nothing to raise
@@ -469,7 +466,7 @@ impl<'tcx> Folder<'_, 'tcx> {
         let Some(ty) = callee.ty_of(func) else {
             return false;
         };
-        let ty::FnDef(did, generics) = *ty.kind() else {
+        let ty::FnDef(did, generics) = ty.kind() else {
             return false;
         };
         let Some(generics) = generics.no_bound_vars() else {
@@ -492,11 +489,9 @@ impl<'tcx> Folder<'_, 'tcx> {
             return false;
         }
         let name = self.tcx.item_name(did);
-        ty::layout::ValidityRequirement::from_intrinsic(name).is_none()
-            && !matches!(
-                name.as_str(),
-                "catch_unwind" | "const_eval_select" | "abort"
-            )
+        ty::layout::ValidityRequirement::from_rustc_intrinsic(name).is_none()
+            && !SinkTable::is_abort(name)
+            && !matches!(name.as_str(), "catch_unwind" | "const_eval_select")
     }
 
     /// The state a callee is entered with.

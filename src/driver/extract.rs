@@ -241,7 +241,7 @@ impl<'tcx> Extractor<'tcx> {
             let args = ty::GenericArgs::identity_for_item(self.tcx, did);
             out.push(Work {
                 inst: Instance::new_raw(did, args),
-                env: TypingEnv::post_analysis(self.tcx, did),
+                env: TypingEnv::post_analysis_no_rigid_aliases(self.tcx, did),
             });
         }
         out
@@ -389,9 +389,7 @@ impl<'tcx> Extractor<'tcx> {
                 self.note_reified(&mut raw, cx, stmt, mir);
                 self.note_coerced(cx, stmt, mir);
             }
-            let Some(term) = &data.terminator else {
-                continue;
-            };
+            let term = &data.terminator;
             let info = term.source_info;
             match &term.kind {
                 TerminatorKind::Assert { msg, unwind, .. } => {
@@ -556,7 +554,7 @@ impl<'tcx> Extractor<'tcx> {
             self.unresolved(raw, at, "<unresolved>".to_owned());
             return;
         };
-        let ty::FnDef(did, args) = *ty.kind() else {
+        let ty::FnDef(did, args) = ty.kind() else {
             // A call through a function pointer. The target set is unknown,
             // but the signature narrows which reified functions could be
             // behind it.
@@ -696,10 +694,7 @@ impl<'tcx> Extractor<'tcx> {
                 if !list.contains(origin) {
                     list.push(*origin);
                 }
-                let Some(term) = &mir.basic_blocks[bb].terminator else {
-                    continue;
-                };
-                stack.extend(term.successors());
+                stack.extend(mir.basic_blocks[bb].terminator.successors());
             }
         }
         out

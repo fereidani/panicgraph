@@ -31,7 +31,7 @@ impl<'tcx> Extractor<'tcx> {
             return;
         }
         if let Some(requirement) =
-            ty::layout::ValidityRequirement::from_intrinsic(name)
+            ty::layout::ValidityRequirement::from_rustc_intrinsic(name)
         {
             self.push_validity(raw, cx, at, callee, requirement);
             return;
@@ -244,7 +244,7 @@ impl<'tcx> Extractor<'tcx> {
         konst: &mir::ConstOperand<'tcx>,
     ) -> Option<Instance<'tcx>> {
         let konst = instantiate(self.tcx, cx.inst, cx.env, konst.const_)?;
-        if let ty::FnDef(did, args) = *konst.ty().kind() {
+        if let ty::FnDef(did, args) = konst.ty().kind() {
             let args = args.no_bound_vars()?;
             return Instance::try_resolve(self.tcx, cx.env, did, args)
                 .ok()
@@ -337,7 +337,7 @@ impl<'tcx> Extractor<'tcx> {
         callee: rustc_hir::def_id::DefId,
         mir: &mir::Body<'tcx>,
     ) -> bool {
-        if self.tcx.item_name(callee).as_str() != "abort" {
+        if !SinkTable::is_abort(self.tcx.item_name(callee)) {
             return false;
         }
         if self.in_refcounting(cx.inst.def_id()) {
