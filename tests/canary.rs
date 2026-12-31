@@ -9,7 +9,11 @@
 
 mod support;
 
-use std::{path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use crate::support::{analyse_fixture, fixture_dir};
 
@@ -95,6 +99,48 @@ fn llvm_nm() -> PathBuf {
     nm
 }
 
+/// Whether a file is the fixture's compiled library.
+///
+/// Cargo writes a hash after the name wherever it keeps several builds of a
+/// crate side by side.
+fn is_fixture_library(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rlib")
+        && path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.strip_prefix("libknown"))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// The compiled libraries the analysis build of the fixture left.
+///
+/// Which directory cargo leaves one in differs between its releases, so the
+/// whole tree of the profile is searched for it.
+fn fixture_libraries() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![
+        fixture_dir()
+            .join("target")
+            .join("panicgraph")
+            .join("build")
+            .join("release"),
+    ];
+    while let Some(dir) = stack.pop() {
+        let entries =
+            fs::read_dir(&dir).expect("the build tree should be readable");
+        for entry in entries {
+            let entry = entry.expect("the build tree should be readable");
+            let kind = entry.file_type().expect("an entry should have a kind");
+            if kind.is_dir() {
+                stack.push(entry.path());
+            } else if is_fixture_library(&entry.path()) {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn every_panic_entry_in_the_binary_is_dominated_by_a_finding() {
     // The analysis run also produces the library the sweep reads.
@@ -108,19 +154,17 @@ fn every_panic_entry_in_the_binary_is_dominated_by_a_finding() {
         }
     }
 
-    let rlib = fixture_dir()
-        .join("target")
-        .join("panicgraph")
-        .join("build")
-        .join("release")
-        .join("libknown.rlib");
-    assert!(rlib.exists(), "the analysis build should leave {rlib:?}");
+    let libraries = fixture_libraries();
+    assert!(
+        !libraries.is_empty(),
+        "the analysis build should leave the fixture's library"
+    );
 
     let listing = text_of(
         Command::new(llvm_nm())
             .arg("--demangle")
             .arg("--undefined-only")
-            .arg(&rlib),
+            .args(&libraries),
     );
 
     for line in listing.lines() {

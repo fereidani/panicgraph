@@ -12,11 +12,7 @@
 //! an indirect tail call for example, is invisible; functions making calls
 //! through registers are therefore never claimed panic free.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{path::PathBuf, process::Command};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -170,23 +166,19 @@ fn entry_categories(demangled: &str) -> Option<CategorySet> {
     Some(set)
 }
 
-/// Sweeps the compiled libraries under an analysis build tree.
+/// Sweeps the compiled libraries an analysis build left.
 ///
 /// # Errors
 ///
-/// Returns an error when no library is found or a tool cannot run.
-pub fn sweep(tree: &Path, profile: &str) -> Result<Verdicts> {
-    let objects = libraries_in(tree, run::profile_dir(profile));
-    if objects.is_empty() {
-        bail!(
-            "no compiled library found under {} for the {profile} profile; \
-             run the analysis first",
-            tree.display()
-        );
-    }
+/// Returns an error when there is no library or a tool cannot run.
+pub fn sweep(libraries: &[PathBuf]) -> Result<Verdicts> {
+    ensure!(
+        !libraries.is_empty(),
+        "the analysis build left no compiled library to check findings against"
+    );
     let objdump = llvm_tool("llvm-objdump")?;
     let mut graph = Graphed::default();
-    for object in &objects {
+    for object in libraries {
         let listing = Command::new(&objdump)
             .arg("-d")
             .arg("-r")
@@ -348,58 +340,6 @@ fn relocation_target(line: &str) -> Option<String> {
         return None;
     }
     Some(raw.to_owned())
-}
-
-/// Every local library compiled by the analysis build.
-///
-/// Dependencies are skipped: a finding is about a local function, whose
-/// compiled body sits in the crate's own library.
-fn libraries_in(tree: &Path, profile_dir: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![tree.to_path_buf()];
-    // Each directory is visited once, so the walk is bounded by the size of
-    // the build tree.
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            // Take the kind from the entry, which does not follow a
-            // symbolic link. Descending through one could walk a cycle,
-            // and the walk above is only bounded because it does not.
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                if path.file_name().is_some_and(|name| name == "deps") {
-                    continue;
-                }
-                stack.push(path);
-                continue;
-            }
-            let named_lib = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with("lib")
-                        && Path::new(name)
-                            .extension()
-                            .is_some_and(|ext| ext == "rlib")
-                });
-            // Only the profile's own output. An artifact left by another
-            // profile was built under other settings, and one under a build
-            // script's directory is not what the report describes.
-            let under_profile = path
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|name| name == profile_dir);
-            if named_lib && under_profile {
-                out.push(path);
-            }
-        }
-    }
-    out
 }
 
 /// A tool shipped with the pinned toolchain.

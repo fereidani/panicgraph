@@ -1,11 +1,11 @@
 //! Reports which functions can panic, why, and through what call path.
 
-use std::{fmt::Write as _, process::ExitCode};
+use std::{fmt::Write as _, path::PathBuf, process::ExitCode};
 
 use anyhow::{Result, bail};
 use clap::Parser;
 use panicgraph::{
-    Graph, Policy, Solution, Solver,
+    Artifact, Graph, Policy, Solution, Solver,
     args::{Args, Check, Cli, Command},
     check,
     eliminated::{self, Side},
@@ -54,8 +54,9 @@ fn dispatch() -> Result<u8> {
         Command::Analyze if args.format == panicgraph::args::Format::Svg => {
             // The drawing solves the graph for itself, so solving here as
             // well would run the fixpoint twice for one picture.
-            let graph = Graph::from_artifacts(run::collect(&args)?);
-            let verdicts = sweep_if_asked(&args)?;
+            let built = run::collect(&args)?;
+            let graph = Graph::from_artifacts(built.artifacts);
+            let verdicts = sweep_if_asked(&args, &built.libraries)?;
             let view = panicgraph::svg::View {
                 suppressed: args.suppress,
                 selection: args.selection(),
@@ -158,15 +159,15 @@ fn listen(args: &Args) -> Result<()> {
     let Some(addr) = args.listen else {
         return Ok(());
     };
-    let artifacts = run::collect(args)?;
-    let graph = Graph::from_artifacts(artifacts);
+    let graph = Graph::from_artifacts(run::collect(args)?.artifacts);
     panicgraph::serve::run(graph, addr, edges_of(args))
 }
 
 /// Runs the analysis and renders the report.
 fn analyze(args: &Args, out: &mut String) -> Result<u8> {
-    let (graph, solution) = solve(args)?;
-    let verdicts = sweep_if_asked(args)?;
+    let built = run::collect(args)?;
+    let (graph, solution) = solve_from(args, built.artifacts)?;
+    let verdicts = sweep_if_asked(args, &built.libraries)?;
     report::analysis(&graph, &solution, args, verdicts.as_ref(), out)?;
     // The hint is prose, so it belongs only in the rendering that is prose.
     // Appending it to json left the output unparseable.
@@ -186,12 +187,14 @@ fn analyze(args: &Args, out: &mut String) -> Result<u8> {
 
 /// Checks the findings against the compiled artifact, when that was asked
 /// for.
-fn sweep_if_asked(args: &Args) -> Result<Option<Verdicts>> {
+fn sweep_if_asked(
+    args: &Args,
+    libraries: &[PathBuf],
+) -> Result<Option<Verdicts>> {
     if !args.verify {
         return Ok(None);
     }
-    let tree = run::build_tree(args)?;
-    Ok(Some(panicgraph::verify::sweep(&tree, &args.profile)?))
+    Ok(Some(panicgraph::verify::sweep(libraries)?))
 }
 
 /// The edge policy the arguments describe.
@@ -204,7 +207,14 @@ const fn edges_of(args: &Args) -> Edges {
 
 /// Builds the crate, merges the artifacts, and solves the graph.
 fn solve(args: &Args) -> Result<(Graph, Solution)> {
-    let artifacts = run::collect(args)?;
+    solve_from(args, run::collect(args)?.artifacts)
+}
+
+/// Merges the artifacts a build left and solves the graph.
+fn solve_from(
+    args: &Args,
+    artifacts: Vec<Artifact>,
+) -> Result<(Graph, Solution)> {
     let graph = Graph::from_artifacts(artifacts);
     let policy = Policy {
         suppressed: args.suppress,

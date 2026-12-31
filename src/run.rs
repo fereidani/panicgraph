@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::{Artifact, Backend, StdMode, args::Args, util::Set};
+use crate::{Artifact, Backend, StdMode, args::Args, util::Map};
 
 /// The toolchain this tool was built with.
 ///
@@ -35,6 +35,19 @@ struct Layout {
     shared: bool,
 }
 
+/// What the analysis build of a crate produced.
+#[derive(Debug, Default)]
+pub struct Built {
+    /// What the driver recorded, one artifact per compilation.
+    pub artifacts: Vec<Artifact>,
+    /// The compiled libraries of the crates the artifacts describe.
+    ///
+    /// A dependency is compiled as well but is not among them: a finding is
+    /// about a local function, whose compiled body sits in the crate's own
+    /// library.
+    pub libraries: Vec<PathBuf>,
+}
+
 /// The crate under analysis and the tree it is built in.
 struct Workspace {
     /// The directory the analysis build runs in.
@@ -56,13 +69,13 @@ impl Workspace {
     }
 }
 
-/// Builds the crate under the wrapper and returns every artifact produced.
+/// Builds the crate under the wrapper and returns what the build produced.
 ///
 /// # Errors
 ///
 /// Returns an error if the driver is missing, the build fails, or an
 /// artifact cannot be read.
-pub fn collect(args: &Args) -> Result<Vec<Artifact>> {
+pub fn collect(args: &Args) -> Result<Built> {
     let driver = driver_path(args.backend)?;
     match args.backend {
         Backend::Mir => check_toolchain()?,
@@ -77,15 +90,15 @@ pub fn collect(args: &Args) -> Result<Vec<Artifact>> {
     let layout = prepare(&workspace.root, &driver, args)?;
 
     let mut units = build(args, &driver, &workspace, &layout, false)?;
-    let mut artifacts = load(&layout.out, &units)?;
+    let mut built = load(&layout.out, &units)?;
 
-    if artifacts.is_empty() {
+    if built.artifacts.is_empty() {
         // Cargo recompiles nothing when the build is already current, so the
         // wrapper never runs and records nothing. Discarding the analysis
         // build is the only way to observe a crate that is already cached.
         clear(&layout.target)?;
         units = build(args, &driver, &workspace, &layout, false)?;
-        artifacts = load(&layout.out, &units)?;
+        built = load(&layout.out, &units)?;
     }
 
     if args.with_tests {
@@ -99,15 +112,15 @@ pub fn collect(args: &Args) -> Result<Vec<Artifact>> {
             ),
             Ok(tested) => {
                 units.extend(tested);
-                artifacts = load(&layout.out, &units)?;
+                built = load(&layout.out, &units)?;
             }
         }
     }
 
-    if artifacts.is_empty() {
+    if built.artifacts.is_empty() {
         bail!("the build produced no analysis artifacts");
     }
-    Ok(artifacts)
+    Ok(built)
 }
 
 /// The directory of the crate under analysis.
@@ -194,16 +207,6 @@ fn spells(text: &str, name: &str) -> bool {
         .eq(name.chars())
 }
 
-/// Where the analysis build for these settings compiles into.
-///
-/// # Errors
-///
-/// Returns an error when the crate directory cannot be resolved.
-pub fn build_tree(args: &Args) -> Result<PathBuf> {
-    let root = crate_root(args)?;
-    analysis_target(&root, args).map(|(tree, _)| tree)
-}
-
 /// Reports a toolchain that has moved since this tool was installed.
 ///
 /// The driver links the compiler's own libraries, which carry the hash of the
@@ -234,6 +237,9 @@ fn rustc_version() -> Result<Option<String>> {
 /// A compilation: its crate root, and whether it builds a test harness.
 type Unit = (PathBuf, bool);
 
+/// The compilations of a build, each with the libraries it left.
+type Units = Map<Unit, Vec<PathBuf>>;
+
 /// Runs one analysis build, of the crate itself or of its test targets,
 /// and returns its compilations, fresh ones included.
 fn build(
@@ -242,7 +248,7 @@ fn build(
     workspace: &Workspace,
     layout: &Layout,
     tests: bool,
-) -> Result<Set<Unit>> {
+) -> Result<Units> {
     let mut cmd = cargo(&workspace.root);
     cmd.arg("build")
         .arg("--message-format")
@@ -329,8 +335,12 @@ fn build(
 }
 
 /// The compilations a build's messages name.
-fn units_in(messages: &str) -> Set<Unit> {
-    let mut units = Set::default();
+///
+/// The messages say where each library is, which is the only thing to go
+/// by: the layout of the build tree is cargo's own and changes between its
+/// releases.
+fn units_in(messages: &str) -> Units {
+    let mut units = Units::default();
     for line in messages.lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line)
         else {
@@ -343,7 +353,17 @@ fn units_in(messages: &str) -> Set<Unit> {
             continue;
         };
         let test = message["profile"]["test"].as_bool().unwrap_or(false);
-        units.insert((comparable(Path::new(source)), test));
+        let libraries = message["filenames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(PathBuf::from))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rlib"));
+        // A crate built for the host and for the target is named twice.
+        units
+            .entry((comparable(Path::new(source)), test))
+            .or_default()
+            .extend(libraries);
     }
     units
 }
@@ -632,7 +652,8 @@ fn shared_build_dir(args: &Args) -> Result<Option<PathBuf>> {
     ))))
 }
 
-/// Reads the artifacts in a directory that describe this build.
+/// Reads the artifacts in a directory that describe this build, and names
+/// the libraries they describe.
 ///
 /// A removed or renamed target leaves its artifact behind, so an artifact
 /// naming a source is read only when it names one of `units`.
@@ -641,7 +662,7 @@ fn shared_build_dir(args: &Args) -> Result<Option<PathBuf>> {
 /// hands them out. The merge order decides which instantiation of a generic
 /// function names the location a report prints, so leaving it to the
 /// filesystem would let two machines describe the same build differently.
-fn load(dir: &Path, units: &Set<Unit>) -> Result<Vec<Artifact>> {
+fn load(dir: &Path, units: &Units) -> Result<Built> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(dir)
         .with_context(|| format!("could not read {}", dir.display()))?
@@ -653,20 +674,22 @@ fn load(dir: &Path, units: &Set<Unit>) -> Result<Vec<Artifact>> {
     }
     paths.sort();
 
-    let mut out = Vec::with_capacity(paths.len());
+    let mut built = Built::default();
     for path in paths {
         let text = fs::read(&path)
             .with_context(|| format!("could not read {}", path.display()))?;
         let artifact: Artifact = serde_json::from_slice(&text)
             .with_context(|| format!("could not parse {}", path.display()))?;
-        let current = artifact.source.as_deref().is_none_or(|source| {
-            units.contains(&(comparable(Path::new(source)), artifact.test))
-        });
-        if current {
-            out.push(artifact);
+        if let Some(source) = &artifact.source {
+            let unit = (comparable(Path::new(source)), artifact.test);
+            let Some(libraries) = units.get(&unit) else {
+                continue;
+            };
+            built.libraries.extend(libraries.iter().cloned());
         }
+        built.artifacts.push(artifact);
     }
-    Ok(out)
+    Ok(built)
 }
 
 /// The standard library a toolchain can be asked to read.
@@ -826,14 +849,6 @@ fn rustc_output(args: &[&str]) -> Result<String> {
         String::from_utf8_lossy(&out.stderr).trim()
     );
     String::from_utf8(out.stdout).context("rustc printed invalid utf-8")
-}
-
-/// The directory cargo writes a profile's output to.
-///
-/// Cargo names the `dev` profile's directory `debug` and every other
-/// profile's directory after the profile itself.
-pub(crate) fn profile_dir(profile: &str) -> &str {
-    if profile == "dev" { "debug" } else { profile }
 }
 
 /// Maps a profile name onto the one cargo expects.
